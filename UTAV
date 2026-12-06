@@ -2034,7 +2034,67 @@ U.ChattedConn = U.LocalPlayer.Chatted:Connect(function(msg)
 end)
 
 U.spawnVehicle()
+local U = _G.UTAV
+if not U or not U.State then return end
+local State = U.State
 
+local movePartsBuffer = {}
+local moveCFramesBuffer = {}
+
+function U.updateVehiclePoseEveryFrame()
+	if not State.CurrentVehicle or not State.CurrentVehicle.Parent or not State.VehicleBasePivot then
+		return
+	end
+
+	local basePivot = State.VehicleBasePivot
+	local bodyTransform = CFrame.new()
+	local maxLift = 0
+	if State.CurrentFlapOffset > 0.0001 then
+		bodyTransform, maxLift = U.computeRealisticFlapResponse(State.CurrentFlapOffset, State.CurrentAirbagOffset)
+	end
+	State.CurrentVehicleLift = maxLift
+	local bagCF = CFrame.new(0, -State.CurrentAirbagOffset, 0)
+
+	table.clear(movePartsBuffer)
+	table.clear(moveCFramesBuffer)
+
+	for _, part in ipairs(State.AllPartsList) do
+		local relCF = State.AllPartBaseCFrames[part]
+		if part and part.Parent and relCF then
+			local targetWorldCF = basePivot * relCF
+
+			if State.WheelBaseCFrames[part] then
+				local steerRot = State.SteerWheelSet[part] and CFrame.Angles(0, State.CurrentSteer, 0) or CFrame.new()
+				local axle = State.WheelSpinAxis[part] or Vector3.new(1, 0, 0)
+				local spinRot = CFrame.fromAxisAngle(axle, -State.WheelSpinAngle)
+				targetWorldCF = basePivot * (relCF * steerRot * spinRot)
+			end
+
+			if State.FlapBaseCFrames[part] and State.CurrentFlapOffset > 0.0001 then
+				local localDown = State.FlapLocalDownVec[part] or Vector3.new(0, -1, 0)
+				targetWorldCF = basePivot * (relCF * CFrame.new(localDown * State.CurrentFlapOffset))
+			end
+
+			if State.SpikeBaseCFrames[part] and State.CurrentSpikeOffset > 0.0001 then
+				local spIdx = State.SpikeIndexMap[part] or 1
+				local dirMult = State.SpikeDirMultipliers[spIdx] or 1
+				local localDown = State.SpikeLocalDownVec[part] or Vector3.new(0, -1, 0)
+				targetWorldCF = basePivot * (relCF * CFrame.new(localDown * (State.CurrentSpikeOffset * dirMult)))
+			end
+
+			if State.BodyBaseCFrames[part] and State.CurrentAirbagOffset > 0.0001 then
+				targetWorldCF = bagCF * targetWorldCF
+			end
+
+			table.insert(movePartsBuffer, part)
+			table.insert(moveCFramesBuffer, bodyTransform * targetWorldCF)
+		end
+	end
+
+	if #movePartsBuffer > 0 then
+		workspace:BulkMoveTo(movePartsBuffer, moveCFramesBuffer, Enum.BulkMoveMode.FireCFrameChanged)
+	end
+end
 local U = _G.UTAV
 if not U or not U.State then return end
 local State = U.State
