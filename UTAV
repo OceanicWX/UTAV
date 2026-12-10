@@ -2654,3 +2654,105 @@ task.delay(5, function()
 	lastTween.Completed:Wait()
 	if screenGui and screenGui.Parent then screenGui:Destroy() end
 end)
+
+local U = _G.UTAV
+if not U or not U.State then return end
+local State = U.State
+
+function U.getPlayerStandingFloor()
+	local char = U.LocalPlayer.Character
+	local hrp = char and char:FindFirstChild("HumanoidRootPart")
+	local hum = char and char:FindFirstChildOfClass("Humanoid")
+	if not hrp or not hum then return nil, nil end
+
+	local footY = hrp.Position.Y - (hrp.Size.Y * 0.5) - hum.HipHeight
+
+	local params = RaycastParams.new()
+	params.FilterDescendantsInstances = { char, State.CurrentVehicle }
+	params.FilterType = Enum.RaycastFilterType.Exclude
+	params.IgnoreWater = true
+
+	local filter = { char }
+	if State.CurrentVehicle then table.insert(filter, State.CurrentVehicle) end
+
+	for _ = 1, 15 do
+		params.FilterDescendantsInstances = filter
+		local hit = workspace:Raycast(hrp.Position, Vector3.new(0, -20, 0), params)
+		if not hit then break end
+		local inst = hit.Instance
+		if inst and inst:IsA("BasePart") and (not inst.CanCollide or inst.Transparency >= 0.95) then
+			table.insert(filter, inst)
+		else
+			return hit.Position.Y, inst
+		end
+	end
+
+	return footY, nil
+end
+
+function U.raycastFromStandingFloor(origin, direction)
+	local footY, floorInst = U.getPlayerStandingFloor()
+
+	local filter = {}
+	if State.CurrentVehicle then table.insert(filter, State.CurrentVehicle) end
+	if U.LocalPlayer.Character then table.insert(filter, U.LocalPlayer.Character) end
+
+	local params = RaycastParams.new()
+	params.FilterType = Enum.RaycastFilterType.Exclude
+	params.IgnoreWater = true
+
+	for _ = 1, 20 do
+		params.FilterDescendantsInstances = filter
+		local hit = workspace:Raycast(origin, direction, params)
+		if not hit then
+			break
+		end
+		local inst = hit.Instance
+		if inst and inst:IsA("BasePart") and (not inst.CanCollide or inst.Transparency >= 0.95) then
+			table.insert(filter, inst)
+		elseif floorInst and inst and inst:IsA("BasePart") and hit.Position.Y > (footY + 0.35) and inst ~= floorInst then
+			table.insert(filter, inst)
+		else
+			return hit
+		end
+	end
+
+	if footY then
+		return { Position = Vector3.new(origin.X, footY, origin.Z), Instance = floorInst }
+	end
+	return nil
+end
+
+local origStep = U.stepUTAVDriving
+function U.stepUTAVDriving(dt)
+	local prevPivot = State.VehicleBasePivot
+	origStep(dt)
+	if not State.CurrentVehicle or not State.VehicleBasePivot or State.VehicleBasePivot == prevPivot then
+		return
+	end
+
+	local pivot = State.VehicleBasePivot
+	local solidHit = U.raycastFromStandingFloor(pivot.Position + Vector3.new(0, 10, 0), Vector3.new(0, -35, 0))
+	if solidHit then
+		State.SpawnGroundY = solidHit.Position.Y
+		State.SmoothedGroundY = solidHit.Position.Y
+		local pos = pivot.Position
+		local rot = pivot - pos
+		State.VehicleBasePivot = CFrame.new(pos.X, solidHit.Position.Y + State.Height, pos.Z) * rot
+	end
+end
+
+if State.CurrentVehicle and State.CurrentVehicle.Parent and State.VehicleBasePivot then
+	local footY = U.getPlayerStandingFloor()
+	local pivot = State.VehicleBasePivot
+	local solidHit = U.raycastFromStandingFloor(pivot.Position + Vector3.new(0, 15, 0), Vector3.new(0, -100, 0))
+	local targetY = (solidHit and solidHit.Position.Y) or footY
+	if targetY then
+		State.SpawnGroundY = targetY
+		State.SmoothedGroundY = targetY
+		local pos = pivot.Position
+		local rot = pivot - pos
+		State.VehicleBasePivot = CFrame.new(pos.X, targetY + State.Height, pos.Z) * rot
+		U.updateVehiclePoseEveryFrame()
+	end
+end
