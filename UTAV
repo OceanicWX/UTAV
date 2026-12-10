@@ -2156,3 +2156,501 @@ function U.updateVehiclePoseEveryFrame()
 		workspace:BulkMoveTo(movePartsBuffer, moveCFramesBuffer, Enum.BulkMoveMode.FireCFrameChanged)
 	end
 end
+
+local U = _G.UTAV
+if not U then return end
+
+local CoreGui = U.CoreGui
+local PlayerGui = U.PlayerGui
+local StarterGui = game:GetService("StarterGui")
+
+local driveScreenGui = CoreGui:FindFirstChild("Dominator2DriveUI")
+if not driveScreenGui then return end
+
+local oldToggleGui = CoreGui:FindFirstChild("UTAV_HideUIToggleOverlay")
+if oldToggleGui then oldToggleGui:Destroy() end
+
+local mainUIFrame = driveScreenGui:FindFirstChild("Frame")
+local oldHideBtn = nil
+local btnEngineToggle = nil
+
+for _, child in ipairs(driveScreenGui:GetChildren()) do
+	if child:IsA("Frame") then
+		for _, sub in ipairs(child:GetChildren()) do
+			if sub:IsA("TextButton") and (sub.Text == "HIDE UI" or sub.Text == "SHOW UI") then
+				oldHideBtn = sub
+			elseif sub:IsA("TextButton") and (sub.Text == "ENG ON" or sub.Text == "ENG OFF") then
+				btnEngineToggle = sub
+			end
+		end
+	end
+end
+
+if oldHideBtn then
+	oldHideBtn.Visible = false
+end
+
+local overlayGui = Instance.new("ScreenGui")
+overlayGui.Name = "UTAV_HideUIToggleOverlay"
+overlayGui.IgnoreGuiInset = false
+overlayGui.DisplayOrder = 2147483647
+overlayGui.ResetOnSpawn = false
+overlayGui.Enabled = driveScreenGui.Enabled
+overlayGui.Parent = CoreGui
+
+local btnToggleUI = Instance.new("TextButton")
+btnToggleUI.Name = "GlobalHideUIBtn"
+btnToggleUI.Text = "HIDE UI"
+btnToggleUI.Size = UDim2.new(0, 90, 0, 40)
+btnToggleUI.Position = UDim2.new(0, 40, 0, 70)
+btnToggleUI.BackgroundColor3 = Color3.fromRGB(20, 20, 20)
+btnToggleUI.BackgroundTransparency = 0.4
+btnToggleUI.TextColor3 = Color3.fromRGB(245, 245, 245)
+btnToggleUI.Font = Enum.Font.SourceSansBold
+btnToggleUI.TextSize = 14
+btnToggleUI.Parent = overlayGui
+Instance.new("UICorner", btnToggleUI).CornerRadius = UDim.new(0, 6)
+
+local uiHidden = false
+local hiddenGuis = {}
+local savedCoreStates = {}
+local guiWatchConns = {}
+
+local coreTypes = {
+	Enum.CoreGuiType.PlayerList,
+	Enum.CoreGuiType.Health,
+	Enum.CoreGuiType.Backpack,
+	Enum.CoreGuiType.Chat,
+	Enum.CoreGuiType.EmotesMenu,
+	Enum.CoreGuiType.Captures
+}
+
+local function hideGuiIfExternal(gui)
+	if not uiHidden then return end
+	if gui:IsA("ScreenGui") and gui ~= overlayGui then
+		if gui.Enabled then
+			hiddenGuis[gui] = true
+			gui.Enabled = false
+		end
+	end
+end
+
+local function setEverythingHidden(hide)
+	uiHidden = hide
+	btnToggleUI.Text = hide and "SHOW UI" or "HIDE UI"
+
+	if hide then
+		table.clear(hiddenGuis)
+		table.clear(savedCoreStates)
+
+		for _, cType in ipairs(coreTypes) do
+			local ok, wasEnabled = pcall(function()
+				return StarterGui:GetCoreGuiEnabled(cType)
+			end)
+			if ok then
+				savedCoreStates[cType] = wasEnabled
+			end
+			pcall(function()
+				StarterGui:SetCoreGuiEnabled(cType, false)
+			end)
+		end
+
+		for _, gui in ipairs(CoreGui:GetChildren()) do
+			hideGuiIfExternal(gui)
+		end
+		for _, gui in ipairs(PlayerGui:GetChildren()) do
+			hideGuiIfExternal(gui)
+		end
+
+		for _, conn in ipairs(guiWatchConns) do
+			conn:Disconnect()
+		end
+		table.clear(guiWatchConns)
+
+		table.insert(guiWatchConns, CoreGui.ChildAdded:Connect(function(child)
+			task.defer(function()
+				hideGuiIfExternal(child)
+			end)
+		end))
+		table.insert(guiWatchConns, PlayerGui.ChildAdded:Connect(function(child)
+			task.defer(function()
+				hideGuiIfExternal(child)
+			end)
+		end))
+	else
+		for _, conn in ipairs(guiWatchConns) do
+			conn:Disconnect()
+		end
+		table.clear(guiWatchConns)
+
+		for cType, wasEnabled in pairs(savedCoreStates) do
+			pcall(function()
+				StarterGui:SetCoreGuiEnabled(cType, wasEnabled)
+			end)
+		end
+		table.clear(savedCoreStates)
+
+		for gui in pairs(hiddenGuis) do
+			if gui and gui.Parent then
+				gui.Enabled = true
+			end
+		end
+		table.clear(hiddenGuis)
+
+		if driveScreenGui and driveScreenGui.Parent then
+			driveScreenGui.Enabled = U.State.IsSeated
+		end
+		if mainUIFrame then mainUIFrame.Visible = true end
+		if btnEngineToggle then btnEngineToggle.Visible = true end
+	end
+end
+
+U.setDriveUIVisible = function(visible)
+	if not visible and uiHidden then
+		setEverythingHidden(false)
+	end
+	if driveScreenGui and driveScreenGui.Parent then
+		driveScreenGui.Enabled = visible and not uiHidden
+	end
+	if overlayGui and overlayGui.Parent then
+		overlayGui.Enabled = visible
+	end
+end
+
+btnToggleUI.MouseButton1Click:Connect(function()
+	setEverythingHidden(not uiHidden)
+end)
+
+local U = _G.UTAV
+if not U or not U.State then return end
+local State = U.State
+local TweenService = U.TweenService
+local RunService = U.RunService
+
+State.DeployToken = State.DeployToken or 0
+State.IsAnimatingAirbags = false
+State.IsAnimatingFlaps = false
+State.IsAnimatingSpikes = false
+State.AirbagsLowered = State.CurrentAirbagOffset > 0.05
+State.FlapsLowered = State.CurrentFlapOffset > 0.05
+State.SpikesLowered = State.CurrentSpikeOffset > 0.05
+
+if U.syncDeployButtonState then
+	U.syncDeployButtonState()
+end
+
+function U.toggleSpikes(onComplete)
+	if not State.CurrentVehicle or not State.CurrentVehicle.Parent then
+		State.IsAnimatingSpikes = false
+		if onComplete then onComplete(0) end
+		return 0
+	end
+	if State.IsAnimatingSpikes or #State.SpikePartsList == 0 then
+		if onComplete then onComplete(0) end
+		return 0
+	end
+
+	State.IsAnimatingSpikes = true
+	local lowering = not State.SpikesLowered
+	local startSpike = State.CurrentSpikeOffset
+	local pitchSpeed = 1
+	local duration = 1.5
+
+	local spikeSnd = U.getSpikeSound(State.CurrentVehicle)
+	if spikeSnd then
+		spikeSnd:Stop()
+		spikeSnd.PlaybackSpeed = pitchSpeed
+		if spikeSnd.TimeLength and spikeSnd.TimeLength > 0.05 then
+			duration = spikeSnd.TimeLength / pitchSpeed
+		end
+		spikeSnd.TimePosition = 0
+		pcall(function() spikeSnd:Play() end)
+	end
+
+	local elapsed = 0
+	local conn
+	conn = RunService.Heartbeat:Connect(function(dt)
+		if not State.CurrentVehicle or not State.CurrentVehicle.Parent then
+			conn:Disconnect()
+			State.IsAnimatingSpikes = false
+			return
+		end
+
+		elapsed += dt
+		local alpha = math.clamp(elapsed / duration, 0, 1)
+		local eased = TweenService:GetValue(alpha, Enum.EasingStyle.Quad, Enum.EasingDirection.InOut)
+
+		local liveGoal = lowering and State.SpikeDrop or 0
+		State.CurrentSpikeOffset = startSpike + (liveGoal - startSpike) * eased
+		U.updateVehiclePoseEveryFrame()
+
+		if alpha >= 1 then
+			conn:Disconnect()
+			State.CurrentSpikeOffset = lowering and State.SpikeDrop or 0
+			U.updateVehiclePoseEveryFrame()
+			State.SpikesLowered = lowering
+			State.IsAnimatingSpikes = false
+			if U.syncDeployButtonState then U.syncDeployButtonState() end
+			if onComplete then onComplete(duration) end
+		end
+	end)
+
+	return duration
+end
+
+function U.toggleFlaps(onComplete)
+	if not State.CurrentVehicle or not State.CurrentVehicle.Parent then
+		State.IsAnimatingFlaps = false
+		if onComplete then onComplete(0) end
+		return 0
+	end
+	if State.IsAnimatingFlaps then
+		if onComplete then onComplete(0) end
+		return 0
+	end
+
+	State.IsAnimatingFlaps = true
+	local lowering = not State.FlapsLowered
+	local startFlap = State.CurrentFlapOffset
+	local pitchSpeed = 0.997
+	local duration = 1.5
+
+	local flapSnd = U.getFlapSound(State.CurrentVehicle)
+	if flapSnd then
+		flapSnd:Stop()
+		flapSnd.PlaybackSpeed = pitchSpeed
+		if flapSnd.TimeLength and flapSnd.TimeLength > 0.05 then
+			duration = flapSnd.TimeLength / pitchSpeed
+		end
+		flapSnd.TimePosition = 0
+		pcall(function() flapSnd:Play() end)
+	end
+
+	local elapsed = 0
+	local conn
+	conn = RunService.Heartbeat:Connect(function(dt)
+		if not State.CurrentVehicle or not State.CurrentVehicle.Parent then
+			conn:Disconnect()
+			State.IsAnimatingFlaps = false
+			return
+		end
+
+		elapsed += dt
+		local alpha = math.clamp(elapsed / duration, 0, 1)
+		local eased = TweenService:GetValue(alpha, Enum.EasingStyle.Quad, Enum.EasingDirection.InOut)
+
+		local liveGoal = lowering and U.getActiveFlapTarget() or 0
+		State.CurrentFlapOffset = startFlap + (liveGoal - startFlap) * eased
+		U.updateVehiclePoseEveryFrame()
+
+		if alpha >= 1 then
+			conn:Disconnect()
+			State.CurrentFlapOffset = lowering and U.getActiveFlapTarget() or 0
+			U.updateVehiclePoseEveryFrame()
+			State.FlapsLowered = lowering
+			State.IsAnimatingFlaps = false
+			if U.syncDeployButtonState then U.syncDeployButtonState() end
+			if onComplete then onComplete(duration) end
+		end
+	end)
+
+	return duration
+end
+
+function U.toggleAirbags(onComplete)
+	if not State.CurrentVehicle or not State.CurrentVehicle.Parent then
+		State.IsAnimatingAirbags = false
+		if onComplete then onComplete(0) end
+		return 0
+	end
+	if State.IsAnimatingAirbags then
+		if onComplete then onComplete(0) end
+		return 0
+	end
+
+	State.IsAnimatingAirbags = true
+	local lowering = not State.AirbagsLowered
+	local startBag = State.CurrentAirbagOffset
+	local goalBag = lowering and State.AirbagDrop or 0
+	local startFlap = State.CurrentFlapOffset
+	local goalFlap = State.FlapsLowered and (lowering and State.FlapDropAirbags or State.FlapDrop) or State.CurrentFlapOffset
+
+	local springSound = U.findSpringSound(State.CurrentVehicle)
+	local duration = 1.2
+	if springSound then
+		if springSound.TimeLength and springSound.TimeLength > 0.05 then
+			duration = springSound.TimeLength
+		end
+		springSound:Stop()
+		springSound.TimePosition = 0
+		if lowering then
+			pcall(function() springSound:Play() end)
+		end
+	end
+
+	local elapsed = 0
+	local conn
+	conn = RunService.Heartbeat:Connect(function(dt)
+		if not State.CurrentVehicle or not State.CurrentVehicle.Parent then
+			conn:Disconnect()
+			State.IsAnimatingAirbags = false
+			return
+		end
+
+		elapsed += dt
+		local alpha = math.clamp(elapsed / duration, 0, 1)
+		local eased = TweenService:GetValue(alpha, Enum.EasingStyle.Quad, Enum.EasingDirection.InOut)
+
+		State.CurrentAirbagOffset = startBag + (goalBag - startBag) * eased
+		if State.FlapsLowered and not State.IsAnimatingFlaps then
+			State.CurrentFlapOffset = startFlap + (goalFlap - startFlap) * eased
+		end
+		U.updateVehiclePoseEveryFrame()
+
+		if alpha >= 1 then
+			conn:Disconnect()
+			State.AirbagsLowered = lowering
+			State.CurrentAirbagOffset = lowering and State.AirbagDrop or 0
+			if State.FlapsLowered and not State.IsAnimatingFlaps then
+				State.CurrentFlapOffset = U.getActiveFlapTarget()
+			end
+			U.updateVehiclePoseEveryFrame()
+			State.IsAnimatingAirbags = false
+			if U.syncDeployButtonState then U.syncDeployButtonState() end
+			if onComplete then onComplete(duration) end
+		end
+	end)
+
+	return duration
+end
+
+function U.toggleFullDeploy()
+	if not State.CurrentVehicle or not State.CurrentVehicle.Parent then
+		return
+	end
+	if State.IsAnimatingAirbags or State.IsAnimatingFlaps or State.IsAnimatingSpikes then
+		return
+	end
+
+	State.DeployToken = (State.DeployToken or 0) + 1
+	local token = State.DeployToken
+	local anyDeployed = State.AirbagsLowered or State.FlapsLowered or State.SpikesLowered
+	local targetDeploy = not anyDeployed
+
+	if targetDeploy then
+		if not State.AirbagsLowered then
+			U.toggleAirbags()
+		end
+		task.delay(2.0, function()
+			if State.DeployToken ~= token or not State.CurrentVehicle or not State.CurrentVehicle.Parent then return end
+			local function afterFlap()
+				if State.DeployToken ~= token or not State.CurrentVehicle or not State.CurrentVehicle.Parent then return end
+				if not State.SpikesLowered then
+					U.toggleSpikes()
+				end
+			end
+			if not State.FlapsLowered then
+				U.toggleFlaps(afterFlap)
+			else
+				afterFlap()
+			end
+		end)
+	else
+		local function afterSpikes()
+			if State.DeployToken ~= token or not State.CurrentVehicle or not State.CurrentVehicle.Parent then return end
+			local function afterFlapRaise()
+				if State.DeployToken ~= token or not State.CurrentVehicle or not State.CurrentVehicle.Parent then return end
+				if State.AirbagsLowered then
+					U.toggleAirbags()
+				end
+			end
+			if State.FlapsLowered then
+				U.toggleFlaps(afterFlapRaise)
+			else
+				afterFlapRaise()
+			end
+		end
+
+		if State.SpikesLowered then
+			U.toggleSpikes(afterSpikes)
+		else
+			afterSpikes()
+		end
+	end
+end
+
+local Players = game:GetService("Players")
+local TweenService = game:GetService("TweenService")
+local CoreGui = game:GetService("CoreGui")
+
+local player = Players.LocalPlayer
+local playerGui = player:WaitForChild("PlayerGui")
+
+local oldScreenGui = CoreGui:FindFirstChild("OceanicWatermarkUI")
+if oldScreenGui then oldScreenGui:Destroy() end
+
+local fontCounts, colorCounts = {}, {}
+for _, v in ipairs(playerGui:GetDescendants()) do
+	if (v:IsA("TextLabel") or v:IsA("TextButton") or v:IsA("TextBox")) and v.Visible and v.Text ~= "" then
+		local face = v.FontFace
+		local fKey = face.Family .. "|" .. tostring(face.Weight) .. "|" .. tostring(face.Style)
+		if not fontCounts[fKey] then fontCounts[fKey] = { count = 0, face = face } end
+		fontCounts[fKey].count += 1
+
+		local c = v.TextColor3
+		local cKey = string.format("%.2f,%.2f,%.2f", c.R, c.G, c.B)
+		if not colorCounts[cKey] then colorCounts[cKey] = { count = 0, color = c } end
+		colorCounts[cKey].count += 1
+	end
+end
+
+local bestFont, maxF = Font.fromEnum(Enum.Font.SourceSansBold), 0
+for _, data in pairs(fontCounts) do
+	if data.count > maxF then maxF, bestFont = data.count, data.face end
+end
+
+local bestColor, maxC = Color3.fromRGB(245, 245, 245), 0
+for _, data in pairs(colorCounts) do
+	if data.count > maxC then maxC, bestColor = data.count, data.color end
+end
+
+local screenGui = Instance.new("ScreenGui")
+screenGui.Name = "OceanicWatermarkUI"
+screenGui.ResetOnSpawn = false
+screenGui.IgnoreGuiInset = true
+screenGui.Parent = CoreGui
+
+local mainFrame = Instance.new("Frame", screenGui)
+mainFrame.Size = UDim2.new(0, 500, 0, 50)
+mainFrame.Position = UDim2.new(0.5, -250, 1, -70)
+mainFrame.BackgroundTransparency = 1
+
+local subText = Instance.new("TextLabel", mainFrame)
+subText.Size = UDim2.new(1, 0, 0, 18)
+subText.Position = UDim2.new(0, 0, 0, 4)
+subText.BackgroundTransparency = 1
+subText.Text = "Also get me verified on Scriptblox so I can get these out faster!"
+subText.TextColor3 = bestColor
+subText.FontFace = bestFont
+subText.TextSize = 12
+subText.TextStrokeTransparency = 0.5
+
+local creditText = Instance.new("TextLabel", mainFrame)
+creditText.Size = UDim2.new(1, 0, 0, 24)
+creditText.Position = UDim2.new(0, 0, 0, 22)
+creditText.BackgroundTransparency = 1
+creditText.Text = "Script made by Oceanic"
+creditText.TextColor3 = bestColor
+creditText.FontFace = bestFont
+creditText.TextSize = 16
+creditText.TextStrokeTransparency = 0.5
+
+task.delay(5, function()
+	if not screenGui or not screenGui.Parent then return end
+	local info = TweenInfo.new(0.8, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
+	TweenService:Create(subText, info, { TextTransparency = 1, TextStrokeTransparency = 1 }):Play()
+	local lastTween = TweenService:Create(creditText, info, { TextTransparency = 1, TextStrokeTransparency = 1 })
+	lastTween:Play()
+	lastTween.Completed:Wait()
+	if screenGui and screenGui.Parent then screenGui:Destroy() end
+end)
